@@ -213,6 +213,10 @@ ENEMY_LOG_ID_CELL = 3000.0
 # A map holds a few hundred enemies and a sweep leaves a handful, so this is a
 # runaway guard, not a budget.
 ENEMY_LOG_MAX_RECORDS = 5000
+# How many encounters the console lists in detail. A run leaves a handful worth
+# reading, and the header says how many were left out, so this stays a bound on the
+# noise instead of a silent cut.
+ENEMY_LOG_CONSOLE_ROWS = 10
 # Planner step name of the reverse passes; the phase of every other route step is
 # read from the map id its name carries.
 SWEEP_STEP_NAME = 'Cleanup sweeps'
@@ -624,6 +628,39 @@ def _flush_enemy_log(outcome: str) -> None:
         ),
         PySystem.Console.MessageType.Info,
     )
+
+    # The rows worth reading are the ones a sweep met: the reverse passes are the
+    # cleanup that goes back over ground the route already covered, so an enemy left
+    # there is one the forward step walked past without clearing, which is what a new
+    # or moved waypoint would fix. A forward-phase row is an enemy the route still
+    # meant to meet, so it stays in the counts and out of the detail.
+    sweep_records = [record for record in records if record.phase == 'sweep']
+    farthest = sorted(sweep_records, key=lambda record: record.distance, reverse=True)
+    if not farthest:
+        PySystem.Console.Log(
+            MODULE_NAME,
+            'Enemy log: no enemy was captured during the sweeps.',
+            PySystem.Console.MessageType.Info,
+        )
+        return
+
+    for index, record in enumerate(farthest[:ENEMY_LOG_CONSOLE_ROWS], start=1):
+        PySystem.Console.Log(
+            MODULE_NAME,
+            (
+                f'Enemy {index}: {record.phase}/{record.step} stood at '
+                f'({record.enemy_x:.0f}, {record.enemy_y:.0f}); party reached '
+                f'({record.player_x:.0f}, {record.player_y:.0f}), '
+                f'{record.distance:.0f} u away.'
+            ),
+            PySystem.Console.MessageType.Info,
+        )
+    if len(farthest) > ENEMY_LOG_CONSOLE_ROWS:
+        PySystem.Console.Log(
+            MODULE_NAME,
+            f'Enemy log: {len(farthest) - ENEMY_LOG_CONSOLE_ROWS} further sweep encounters not listed.',
+            PySystem.Console.MessageType.Info,
+        )
 
 
 def _parse_model_id_list(raw: str, allowed: Sequence[int]) -> set[int]:
