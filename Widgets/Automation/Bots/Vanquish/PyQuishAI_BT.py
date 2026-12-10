@@ -83,9 +83,13 @@ PARTY_MORALE_MODEL_IDS: frozenset[int] = frozenset(
 # on at the tree level, so an item the player simply does not own is skipped
 # instead of failing the run.
 CONSUMABLE_RESTOCK_QUANTITY = 10
+SCROLL_OF_RESURRECTION_RESTOCK_QUANTITY = 25
 RESTOCK_SETTLE_MS = 750
+REMOTE_RESTOCK_TIMEOUT_MS = 15_000
 CONSUMABLE_RESTOCK_ITEMS: tuple[tuple[int, int], ...] = tuple(
     (int(model_id), CONSUMABLE_RESTOCK_QUANTITY) for model_id in CONSUMABLE_UPKEEPS
+) + (
+    (int(ModelID.Scroll_Of_Resurrection.value), SCROLL_OF_RESURRECTION_RESTOCK_QUANTITY),
 )
 
 _SETTINGS_SECTION = 'Settings'
@@ -95,6 +99,8 @@ _KEY_RESTOCK_PCONS = 'RestockPcons'
 _KEY_ACTIVATE_PCONS = 'ActivatePcons'
 _KEY_SELECTED_CONSET = 'SelectedConsets'
 _KEY_SELECTED_PCONS = 'SelectedPcons'
+_KEY_RESTOCK_SCROLL_OF_RESURRECTION = 'RestockScrollOfResurrection'
+_KEY_RESTOCK_MULTI_ACCOUNT = 'RestockMultiAccount'
 
 Coordinate: TypeAlias = tuple[float, float]
 
@@ -383,6 +389,8 @@ _restock_conset = True
 _activate_conset = True
 _restock_pcons = True
 _activate_pcons = True
+_restock_scroll_of_resurrection = True
+_restock_multi_account = True
 
 initialized = False
 ini_key = ''
@@ -421,6 +429,8 @@ def _load_settings() -> None:
     global _settings_loaded
     global _restock_conset, _activate_conset
     global _restock_pcons, _activate_pcons
+    global _restock_scroll_of_resurrection
+    global _restock_multi_account
     global _selected_conset, _selected_pcons
 
     if _settings_loaded:
@@ -429,6 +439,8 @@ def _load_settings() -> None:
     _activate_conset = _settings.get_bool(_SETTINGS_SECTION, _KEY_ACTIVATE_CONSET, True)
     _restock_pcons = _settings.get_bool(_SETTINGS_SECTION, _KEY_RESTOCK_PCONS, True)
     _activate_pcons = _settings.get_bool(_SETTINGS_SECTION, _KEY_ACTIVATE_PCONS, True)
+    _restock_scroll_of_resurrection = _settings.get_bool(_SETTINGS_SECTION, _KEY_RESTOCK_SCROLL_OF_RESURRECTION, True)
+    _restock_multi_account = _settings.get_bool(_SETTINGS_SECTION, _KEY_RESTOCK_MULTI_ACCOUNT, True)
 
     stored_conset = _settings.get_str(_SETTINGS_SECTION, _KEY_SELECTED_CONSET, '')
     if stored_conset.strip():
@@ -446,6 +458,8 @@ def _save_settings() -> None:
     _settings.set(_SETTINGS_SECTION, _KEY_ACTIVATE_CONSET, _activate_conset)
     _settings.set(_SETTINGS_SECTION, _KEY_RESTOCK_PCONS, _restock_pcons)
     _settings.set(_SETTINGS_SECTION, _KEY_ACTIVATE_PCONS, _activate_pcons)
+    _settings.set(_SETTINGS_SECTION, _KEY_RESTOCK_SCROLL_OF_RESURRECTION, _restock_scroll_of_resurrection)
+    _settings.set(_SETTINGS_SECTION, _KEY_RESTOCK_MULTI_ACCOUNT, _restock_multi_account)
     _settings.set(_SETTINGS_SECTION, _KEY_SELECTED_CONSET, _serialize_model_id_list(_selected_conset))
     _settings.set(_SETTINGS_SECTION, _KEY_SELECTED_PCONS, _serialize_model_id_list(_selected_pcons))
 
@@ -472,6 +486,8 @@ def _consumable_restock_items() -> tuple[tuple[int, int], ...]:
         wanted.update(model_id for model_id in CONSET_MODEL_IDS if model_id in _selected_conset)
     if _restock_pcons:
         wanted.update(model_id for model_id in PCON_UPKEEPS if model_id in _selected_pcons)
+    if _restock_scroll_of_resurrection:
+        wanted.add(int(ModelID.Scroll_Of_Resurrection.value))
     return tuple(
         (model_id, quantity)
         for model_id, quantity in CONSUMABLE_RESTOCK_ITEMS
@@ -565,6 +581,105 @@ def _restock_retry_guard() -> BehaviorTree:
             )
         ),
     )
+
+
+def _remote_account_emails() -> list[str]:
+    """Emails of the other clients in the shared-memory group, self excluded.
+
+    Each receiver resolves the command through its own Messaging widget. The
+    sender is skipped because its bags are already handled by the local nodes.
+    """
+    try:
+        sender_email = str(Player.GetAccountEmail() or '')
+        accounts = GLOBAL_CACHE.ShMem.GetAllAccountData() or []
+    except Exception:
+        return []
+
+    recipients: list[str] = []
+    for account in accounts:
+        email = str(getattr(account, 'AccountEmail', '') or '').strip()
+        if not email or email == sender_email or email in recipients:
+            continue
+        recipients.append(email)
+    return recipients
+
+
+def _remote_restock_commands() -> tuple[tuple[SharedCommandType, int], ...]:
+    """Shared restock commands for the enabled groups, one quantity each.
+
+    The shared command surface is aggregate: `RestockConset` and `RestockAllPcons`
+    restock a fixed model list with a single quantity, so the per-item checklist
+    cannot travel over the bus. Quantities, however, mirror the local target:
+    `RestockAllPcons` runs at the pcon quantity and the scroll, which that handler
+    also moves, is topped up to its own target afterwards.
+    """
+    items = _consumable_restock_items()
+    if not items:
+        return ()
+
+    conset_ids = {int(model_id) for model_id in CONSET_MODEL_IDS}
+    pcon_ids = {int(model_id) for model_id in PCON_UPKEEPS}
+    scroll_id = int(ModelID.Scroll_Of_Resurrection.value)
+
+    def _highest_quantity(model_ids: set[int]) -> int:
+        quantities = [int(quantity) for model_id, quantity in items if int(model_id) in model_ids]
+        return max(quantities) if quantities else 0
+
+    commands: list[tuple[SharedCommandType, int]] = []
+
+    conset_quantity = _highest_quantity(conset_ids)
+    if conset_quantity > 0:
+        commands.append((SharedCommandType.RestockConset, conset_quantity))
+
+    pcon_quantity = _highest_quantity(pcon_ids)
+    if pcon_quantity > 0:
+        commands.append((SharedCommandType.RestockAllPcons, pcon_quantity))
+
+    scroll_quantity = _highest_quantity({scroll_id})
+    if scroll_quantity > 0:
+        # RestockAllPcons already pulled the scroll up to the pcon quantity; this
+        # pass raises it to its own, higher target.
+        commands.append((SharedCommandType.RestockResurrectionScroll, scroll_quantity))
+
+    return tuple(commands)
+
+
+def _remote_restock_node() -> BehaviorTree:
+    """Restock the other accounts in the group through the shared command bus.
+
+    Requires the `Messaging` widget on every receiver: without it the message is
+    never consumed and the dispatch wait runs into its timeout. Recipients and
+    commands are resolved when the step ticks, so toggles and party changes apply
+    to the next run without a plan rebuild.
+    """
+
+    def _build(_node: BehaviorTree.Node) -> BehaviorTree:
+        if not _restock_multi_account:
+            return BT.Succeeder('Remote Restock Disabled')
+        recipients = _remote_account_emails()
+        if not recipients:
+            return BT.Succeeder('Remote Restock No Recipients')
+        commands = _remote_restock_commands()
+        if not commands:
+            return BT.Succeeder('Remote Restock Disabled')
+        return BT.Sequence(
+            name='Restock Other Accounts',
+            children=[
+                RoutinesBT.Shared.SendAndWait(
+                    command=command,
+                    params=(float(quantity), 0.0, 0.0, 0.0),
+                    recipients=recipients,
+                    refs_blackboard_key=f'__remote_restock_refs_{int(command)}',
+                    timeout_ms=REMOTE_RESTOCK_TIMEOUT_MS,
+                    poll_interval_ms=100,
+                    log=True,
+                    aftercast_ms=100,
+                )
+                for command, quantity in commands
+            ],
+        )
+
+    return BT.Subtree(name='Restock Other Accounts', subtree_fn=_build)
 
 
 def _selected_region() -> str:
@@ -1022,8 +1137,10 @@ def _build_run_preparation(definition: VanquishDefinition) -> BehaviorTree:
         ),
     ]
 
-    if _restock_conset or _restock_pcons:
+    if _restock_conset or _restock_pcons or _restock_scroll_of_resurrection:
         children.append(_runtime_restock_node())
+        if _restock_multi_account:
+            children.append(_remote_restock_node())
 
     children.extend(
         [
@@ -1418,6 +1535,8 @@ def _draw_consumable_group(
 def _draw_consumables() -> None:
     global _restock_conset, _activate_conset
     global _restock_pcons, _activate_pcons
+    global _restock_scroll_of_resurrection
+    global _restock_multi_account
     global _selected_conset, _selected_pcons
 
     def _persist() -> None:
@@ -1485,6 +1604,34 @@ def _draw_consumables() -> None:
     )
     if updated_pcons != _selected_pcons:
         _selected_pcons = updated_pcons
+
+    PyImGui.separator()
+
+    PyImGui.text('Scroll Of Resurrection')
+    new_restock_scroll_of_resurrection = PyImGui.checkbox(
+        'Restock Scroll Of Resurrection from storage##group',
+        _restock_scroll_of_resurrection,
+    )
+    if new_restock_scroll_of_resurrection != _restock_scroll_of_resurrection:
+        _restock_scroll_of_resurrection = new_restock_scroll_of_resurrection
+        _persist()
+
+    PyImGui.separator()
+
+    PyImGui.text('Multibox restock')
+    new_restock_multi_account = PyImGui.checkbox(
+        'Also restock the other accounts##group',
+        _restock_multi_account,
+    )
+    if new_restock_multi_account != _restock_multi_account:
+        _restock_multi_account = new_restock_multi_account
+        _persist()
+    PyImGui.text_wrapped(
+        'The other accounts are restocked through the shared command bus, so the '
+        'Messaging widget must be enabled on every client. Each group uses the '
+        'same quantity as this account, but the bus cannot carry the per-item '
+        'checklist: remote clients restock their whole conset or pcon group.'
+    )
 
     PyImGui.separator()
     active = _enabled_consumable_upkeeps()
