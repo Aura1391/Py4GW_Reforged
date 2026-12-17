@@ -140,14 +140,13 @@ for _support_module in ("_modules.NicholasFarmBase", "_modules.NicholasFarms"):
 importlib.invalidate_caches()
 
 from _modules.NicholasFarmBase import (
+    bind_guild_hall_option,
     build_exchange_steps,
     build_execution_steps,
     check_target_item_count,
     configure_tree,
     reset_exchange_prepare_session,
     reset_prepare_session,
-    set_travel_to_guild_hall_enabled,
-    travel_to_guild_hall_enabled,
 )
 from _modules.NicholasFarms import FARMS, FarmDefinition
 
@@ -190,6 +189,19 @@ Credits:
 
 _SETTINGS_FILE = "Widgets/Automation/Bots/Farmers/Nicholas/Nicholas Farm Manager.ini"
 _settings = Settings(_SETTINGS_FILE, "global")
+
+_GH_SECTION = "Config"
+_GH_KEY = "TravelToGuildHallAfterRun"
+
+
+def _travel_to_guild_hall() -> bool:
+    """The guild hall return option, read from this widget's own settings."""
+    return bool(_settings.get_bool(_GH_SECTION, _GH_KEY, False))
+
+
+# The bot module asks this widget for the option instead of opening the settings
+# file a second time.
+bind_guild_hall_option(_travel_to_guild_hall)
 
 _initialized = False
 _selected_index = 0
@@ -789,7 +801,8 @@ def _flow_label(farm: FarmDefinition) -> str:
         "dialog": "NPC dialog entry",
         "fow": "Fissure of Woe entry",
     }
-    return labels.get(farm.flow, farm.flow)
+    flow = str(farm.flow or "")
+    return labels.get(flow, flow)
 
 
 def _draw_manager_main_summary() -> None:
@@ -877,7 +890,7 @@ def _draw_config_tab() -> None:
         _set_gift_account_count(new_gift_accounts)
         gift_accounts = new_gift_accounts
 
-    travel_gh = travel_to_guild_hall_enabled()
+    travel_gh = _travel_to_guild_hall()
     new_travel_gh = bool(
         PyImGui.checkbox(
             "Travel to the guild hall when a run finishes",
@@ -885,7 +898,7 @@ def _draw_config_tab() -> None:
         )
     )
     if new_travel_gh != travel_gh:
-        set_travel_to_guild_hall_enabled(new_travel_gh)
+        _settings.set(_GH_SECTION, _GH_KEY, bool(new_travel_gh))
 
     target = _target_for_farm(farm)
 

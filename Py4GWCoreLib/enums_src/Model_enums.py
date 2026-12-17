@@ -2,6 +2,7 @@ from enum import IntEnum
 import PySkill
 
 class AgentModelID(IntEnum):
+    FLESH_GOLEM = 2795
     CHARR_AXEMASTER = 6630
     FOG_NIGHTMARE = 1732
     FROST_WURM = 6491
@@ -1085,6 +1086,7 @@ class ModelID(IntEnum):
     Copper_Zaishen_Coin = 31202
     Corrosive_Spider_Leg = 518
     Cottontail_Tonic = 31142
+    Cracked_Ascalonian_War_Horn = 38369
     Crate_Of_Fireworks = 29436
     Creme_Brulee = 15528
     Crystal_Flame_Staff = 2366
