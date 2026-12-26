@@ -2558,7 +2558,7 @@ class Questmode():
 
 
 def HandleAutoQuest(
-    pos: PointOrPath | None = None,
+    pos: PointOrPath | None,
     buttons: int | list[int] = 0,
     use_npc_model_or_enc_str: int | str | None = None,
     require_quest_marker: bool = False,
@@ -2566,7 +2566,6 @@ def HandleAutoQuest(
 ) -> BehaviorTree:
     import Py4GW
     from Py4GWCoreLib.Agent import Agent
-    from Py4GWCoreLib.Quest import Quest
     from Py4GWCoreLib.routines_src.Agents import Agents as RoutinesAgents
     from typing import cast
 
@@ -2590,34 +2589,25 @@ def HandleAutoQuest(
 
         if resolved_pos is None:
             if use_npc_model_or_enc_str is None:
-                marker_pos = Quest.GetActiveQuestMarker()
-                if marker_pos is None:
-                    PySystem.Console.Log(
-                        module_name,
-                        "HandleAutoQuest failed: no position or NPC model provided and the active quest has no usable marker.",
-                        PySystem.Console.MessageType.Warning,
-                    )
-                    return BehaviorTree.NodeState.FAILURE
-                resolved_pos = marker_pos
-                if log:
-                    PySystem.Console.Log(
-                        module_name,
-                        f"HandleAutoQuest resolved active quest marker at {resolved_pos}.",
-                        PySystem.Console.MessageType.Info,
-                    )
-            else:
-                agent_id = _resolve_npc_id()
-                if agent_id == 0:
-                    if require_quest_marker:
-                        return BehaviorTree.NodeState.RUNNING
-                    PySystem.Console.Log(
-                        module_name,
-                        f"HandleAutoQuest failed: could not resolve NPC model {use_npc_model_or_enc_str}.",
-                        PySystem.Console.MessageType.Warning,
-                    )
-                    return BehaviorTree.NodeState.FAILURE
-                agent_x, agent_y = Agent.GetXY(agent_id)
-                resolved_pos = (agent_x, agent_y)
+                PySystem.Console.Log(
+                    module_name,
+                    "HandleAutoQuest failed: no position or NPC model provided.",
+                    PySystem.Console.MessageType.Warning,
+                )
+                return BehaviorTree.NodeState.FAILURE
+
+            agent_id = _resolve_npc_id()
+            if agent_id == 0:
+                if require_quest_marker:
+                    return BehaviorTree.NodeState.RUNNING
+                PySystem.Console.Log(
+                    module_name,
+                    f"HandleAutoQuest failed: could not resolve NPC model {use_npc_model_or_enc_str}.",
+                    PySystem.Console.MessageType.Warning,
+                )
+                return BehaviorTree.NodeState.FAILURE
+            agent_x, agent_y = Agent.GetXY(agent_id)
+            resolved_pos = (agent_x, agent_y)
 
         if log:
             PySystem.Console.Log(
