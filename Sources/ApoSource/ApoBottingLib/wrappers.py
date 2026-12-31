@@ -15,10 +15,13 @@ from .helpers import _movement_with_runtime_pause
 from .helpers import _pause_heroai_for_action
 from .helpers import _POST_MOVEMENT_SETTLE_MS
 from .helpers import _send_multibox_auto_dialog
+from .helpers import _send_multibox_approach_target
 from .helpers import _send_multibox_get_blessing_with_target
 from .helpers import _send_multibox_dialog_to_target
 from .helpers import _send_multibox_manual_dialog
 from .helpers import _send_multibox_take_dialog_with_target
+from .helpers import _select_multibox_captured_target
+from .helpers import _wait_for_multibox_approach_ready
 from .helpers import _wait_special
 from .helpers import _wait_until_player_stops_moving
 from Py4GWCoreLib.BottingTree import BottingTree
@@ -616,6 +619,40 @@ def TargetNearestAndInteract(
     )
 
 
+def _multibox_target_and_interaction_steps(
+    target_step: BehaviorTree | BehaviorTree.Node,
+    *,
+    log: bool,
+    sync_followers_before_interaction: bool,
+    follower_approach_timeout_ms: int,
+) -> list[BehaviorTree | BehaviorTree.Node]:
+    steps: list[BehaviorTree | BehaviorTree.Node] = [target_step]
+    if sync_followers_before_interaction:
+        steps.extend(
+            [
+                _capture_current_target(),
+                _send_multibox_approach_target(
+                    timeout_ms=follower_approach_timeout_ms,
+                    log=log,
+                ),
+                _wait_for_multibox_approach_ready(
+                    timeout_ms=follower_approach_timeout_ms,
+                    log=log,
+                ),
+                _select_multibox_captured_target(log=log),
+                RoutinesBT.Player.InteractTarget(log=log),
+            ]
+        )
+    else:
+        steps.extend(
+            [
+                RoutinesBT.Player.InteractTarget(log=log),
+                _capture_current_target(),
+            ]
+        )
+    return steps
+
+
 def TargetNearestAndAutoDialog(
     pos: PointOrPath,
     buttons: int | list[int] = 0,
@@ -623,6 +660,8 @@ def TargetNearestAndAutoDialog(
     log: bool = False,
     aftercast_ms: int = 250,
     multi_account: bool = False,
+    sync_followers_before_interaction: bool = False,
+    follower_approach_timeout_ms: int = 30000,
 ) -> BehaviorTree:
     point = _final_point(pos)
     if isinstance(buttons, int):
@@ -631,11 +670,12 @@ def TargetNearestAndAutoDialog(
         buttons = list(buttons)
 
     if multi_account:
-        steps: list[BehaviorTree | BehaviorTree.Node] = [
+        steps = _multibox_target_and_interaction_steps(
             RoutinesBT.Agents.TargetNearestNPCXY(x=point.x, y=point.y, distance=target_distance, log=log),
-            RoutinesBT.Player.InteractTarget(log=log),
-            _capture_current_target(),
-        ]
+            log=log,
+            sync_followers_before_interaction=sync_followers_before_interaction,
+            follower_approach_timeout_ms=follower_approach_timeout_ms,
+        )
         for idx, button in enumerate(buttons):
             local_step = RoutinesBT.Player.SendAutomaticDialog(
                 button_number=int(button),
@@ -694,14 +734,19 @@ def TargetNearestAndSendDialog(
     target_distance: float = Range.Nearby.value,
     log: bool = False,
     multi_account: bool = False,
+    sync_followers_before_interaction: bool = False,
+    follower_approach_timeout_ms: int = 30000,
 ) -> BehaviorTree:
     point = _final_point(pos)
     if multi_account:
         return _pause_heroai_for_action(
             RoutinesBT.Composite.Sequence(
-                RoutinesBT.Agents.TargetNearestNPCXY(x=point.x, y=point.y, distance=target_distance, log=log),
-                RoutinesBT.Player.InteractTarget(log=log),
-                _capture_current_target(),
+                *_multibox_target_and_interaction_steps(
+                    RoutinesBT.Agents.TargetNearestNPCXY(x=point.x, y=point.y, distance=target_distance, log=log),
+                    log=log,
+                    sync_followers_before_interaction=sync_followers_before_interaction,
+                    follower_approach_timeout_ms=follower_approach_timeout_ms,
+                ),
                 RoutinesBT.Player.SendDialog(dialog_id=dialog_id, log=log),
                 _send_multibox_dialog_to_target(dialog_id=dialog_id, log=log),
                 name="TargetNearestAndSendDialogSequence",
@@ -753,6 +798,8 @@ def TargetAgentByModelIDAndAutoDialog(
     log: bool = False,
     aftercast_ms: int = 250,
     multi_account: bool = False,
+    sync_followers_before_interaction: bool = False,
+    follower_approach_timeout_ms: int = 30000,
 ) -> BehaviorTree:
     if isinstance(buttons, int):
         buttons = [buttons]
@@ -760,11 +807,12 @@ def TargetAgentByModelIDAndAutoDialog(
         buttons = list(buttons)
 
     if multi_account:
-        steps: list[BehaviorTree | BehaviorTree.Node] = [
+        steps = _multibox_target_and_interaction_steps(
             RoutinesBT.Agents.TargetAgentByModelID(modelID_or_encStr=modelID_or_encStr, log=log),
-            RoutinesBT.Player.InteractTarget(log=log),
-            _capture_current_target(),
-        ]
+            log=log,
+            sync_followers_before_interaction=sync_followers_before_interaction,
+            follower_approach_timeout_ms=follower_approach_timeout_ms,
+        )
         for idx, button in enumerate(buttons):
             local_step = RoutinesBT.Player.SendAutomaticDialog(
                 button_number=int(button),
@@ -822,13 +870,18 @@ def TargetAgentByModelIDAndSendDialog(
     dialog_id: int | str,
     log: bool = False,
     multi_account: bool = False,
+    sync_followers_before_interaction: bool = False,
+    follower_approach_timeout_ms: int = 30000,
 ) -> BehaviorTree:
     if multi_account:
         return _pause_heroai_for_action(
             RoutinesBT.Composite.Sequence(
-                RoutinesBT.Agents.TargetAgentByModelID(modelID_or_encStr=modelID_or_encStr, log=log),
-                RoutinesBT.Player.InteractTarget(log=log),
-                _capture_current_target(),
+                *_multibox_target_and_interaction_steps(
+                    RoutinesBT.Agents.TargetAgentByModelID(modelID_or_encStr=modelID_or_encStr, log=log),
+                    log=log,
+                    sync_followers_before_interaction=sync_followers_before_interaction,
+                    follower_approach_timeout_ms=follower_approach_timeout_ms,
+                ),
                 RoutinesBT.Player.SendDialog(dialog_id=dialog_id, log=log),
                 _send_multibox_dialog_to_target(dialog_id=dialog_id, log=log),
                 name="TargetAgentByModelIDAndSendDialogSequence",
@@ -1836,12 +1889,16 @@ def MoveAndAutoDialog(
     log: bool = False,
     multi_account: bool = False,
     use_npc_model_or_enc_str: int | str | None = None,
+    sync_followers_before_interaction: bool = False,
+    follower_approach_timeout_ms: int = 30000,
 ) -> BehaviorTree:
     """Move to an NPC and send automatic dialog choices.
 
     ``use_npc_model_or_enc_str`` takes precedence over ``pos``. Model lookup
     selects the first matching live agent, not the nearest one; target_distance
-    applies only to positional lookup.
+    applies only to positional lookup. With ``multi_account=True`` and
+    ``sync_followers_before_interaction=True``, followers must reach the
+    captured target before the leader interacts.
     """
     if use_npc_model_or_enc_str is not None:
         return MoveAndAutoDialogByModelID(
@@ -1852,6 +1909,8 @@ def MoveAndAutoDialog(
             multi_account=multi_account,
             move_tolerance=move_tolerance,
             pause_on_combat=pause_on_combat,
+            sync_followers_before_interaction=sync_followers_before_interaction,
+            follower_approach_timeout_ms=follower_approach_timeout_ms,
         )
     if pos is None:
         raise ValueError("MoveAndAutoDialog requires pos or use_npc_model_or_enc_str.")
@@ -1866,7 +1925,15 @@ def MoveAndAutoDialog(
         ),
         _wait_until_player_stops_moving(log=log),
         Wait(_POST_MOVEMENT_SETTLE_MS, log=log),
-        TargetNearestAndAutoDialog(pos=pos, buttons=buttons, target_distance=target_distance, log=log, multi_account=multi_account),
+        TargetNearestAndAutoDialog(
+            pos=pos,
+            buttons=buttons,
+            target_distance=target_distance,
+            log=log,
+            multi_account=multi_account,
+            sync_followers_before_interaction=sync_followers_before_interaction,
+            follower_approach_timeout_ms=follower_approach_timeout_ms,
+        ),
         name="MoveAndAutoDialog",
     )
 
@@ -1880,12 +1947,16 @@ def MoveAndDialog(
     log: bool = False,
     multi_account: bool = False,
     use_npc_model_or_enc_str: int | str | None = None,
+    sync_followers_before_interaction: bool = False,
+    follower_approach_timeout_ms: int = 30000,
 ) -> BehaviorTree:
     """Move to an NPC and send a manual dialog id.
 
     ``use_npc_model_or_enc_str`` takes precedence over ``pos``. Model lookup
     selects the first matching live agent, not the nearest one; target_distance
-    applies only to positional lookup.
+    applies only to positional lookup. With ``multi_account=True`` and
+    ``sync_followers_before_interaction=True``, followers must reach the
+    captured target before the leader interacts.
     """
     if use_npc_model_or_enc_str is not None:
         return MoveAndDialogByModelID(
@@ -1896,6 +1967,8 @@ def MoveAndDialog(
             multi_account=multi_account,
             move_tolerance=move_tolerance,
             pause_on_combat=pause_on_combat,
+            sync_followers_before_interaction=sync_followers_before_interaction,
+            follower_approach_timeout_ms=follower_approach_timeout_ms,
         )
     if pos is None:
         raise ValueError("MoveAndDialog requires pos or use_npc_model_or_enc_str.")
@@ -1910,7 +1983,15 @@ def MoveAndDialog(
         ),
         _wait_until_player_stops_moving(log=log),
         Wait(_POST_MOVEMENT_SETTLE_MS, log=log),
-        TargetNearestAndSendDialog(pos=pos, dialog_id=dialog_id, target_distance=target_distance, log=log, multi_account=multi_account),
+        TargetNearestAndSendDialog(
+            pos=pos,
+            dialog_id=dialog_id,
+            target_distance=target_distance,
+            log=log,
+            multi_account=multi_account,
+            sync_followers_before_interaction=sync_followers_before_interaction,
+            follower_approach_timeout_ms=follower_approach_timeout_ms,
+        ),
         name="MoveAndDialog",
     )
     
@@ -1961,6 +2042,8 @@ def MoveAndAutoDialogByModelID(
     multi_account: bool = False,
     move_tolerance: float = Range.Adjacent.value,
     pause_on_combat: bool | None = None,
+    sync_followers_before_interaction: bool = False,
+    follower_approach_timeout_ms: int = 30000,
 ) -> BehaviorTree:
     return RoutinesBT.Composite.Sequence(
         MoveToModelID(
@@ -1973,7 +2056,14 @@ def MoveAndAutoDialogByModelID(
         ),
         _wait_until_player_stops_moving(log=log),
         Wait(_POST_MOVEMENT_SETTLE_MS, log=log),
-        TargetAgentByModelIDAndAutoDialog(modelID_or_encStr=modelID_or_encStr, buttons=button_number, log=log, multi_account=multi_account),
+        TargetAgentByModelIDAndAutoDialog(
+            modelID_or_encStr=modelID_or_encStr,
+            buttons=button_number,
+            log=log,
+            multi_account=multi_account,
+            sync_followers_before_interaction=sync_followers_before_interaction,
+            follower_approach_timeout_ms=follower_approach_timeout_ms,
+        ),
         name="MoveAndAutoDialogByModelID",
     )
 
@@ -1985,6 +2075,8 @@ def MoveAndDialogByModelID(
     multi_account: bool = False,
     move_tolerance: float = Range.Adjacent.value,
     pause_on_combat: bool | None = None,
+    sync_followers_before_interaction: bool = False,
+    follower_approach_timeout_ms: int = 30000,
 ) -> BehaviorTree:
     return RoutinesBT.Composite.Sequence(
         MoveToModelID(
@@ -1997,7 +2089,14 @@ def MoveAndDialogByModelID(
         ),
         _wait_until_player_stops_moving(log=log),
         Wait(_POST_MOVEMENT_SETTLE_MS, log=log),
-        TargetAgentByModelIDAndSendDialog(modelID_or_encStr=modelID_or_encStr, dialog_id=dialog_id, log=log, multi_account=multi_account),
+        TargetAgentByModelIDAndSendDialog(
+            modelID_or_encStr=modelID_or_encStr,
+            dialog_id=dialog_id,
+            log=log,
+            multi_account=multi_account,
+            sync_followers_before_interaction=sync_followers_before_interaction,
+            follower_approach_timeout_ms=follower_approach_timeout_ms,
+        ),
         name="MoveAndDialogByModelID",
     )
 
